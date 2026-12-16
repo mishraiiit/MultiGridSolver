@@ -2,14 +2,28 @@
 #define PREFIX_SUM_GPU
 #include <cub/util_allocator.cuh>
 #include <cub/device/device_scan.cuh>
+#include "GPUDebug.cu"
+
+// BFS needs two prefix sums per level, so the temporary buffer is kept between the calls
+// instead of doing cudaMalloc and cudaFree every time.
+static void * prefix_sum_buffer = NULL;
+static size_t prefix_sum_buffer_size = 0;
+
+void prefixSumGPUFreeBuffer() {
+    CHECK_CUDA(cudaFree(prefix_sum_buffer));
+    prefix_sum_buffer = NULL;
+    prefix_sum_buffer_size = 0;
+}
 
 void prefixSumGPUCUB(int * in, int n) {
-    void *d_temp_storage = NULL;
-    size_t   temp_storage_bytes = 0;
-    cub::DeviceScan::InclusiveSum(d_temp_storage, temp_storage_bytes, in, in, n);
-    cudaMalloc(&d_temp_storage, temp_storage_bytes);
-    cub::DeviceScan::InclusiveSum(d_temp_storage, temp_storage_bytes, in, in, n);
-    cudaFree(d_temp_storage);
+    size_t required = 0;
+    CHECK_CUDA(cub::DeviceScan::InclusiveSum(NULL, required, in, in, n));
+    if(required > prefix_sum_buffer_size) {
+        prefixSumGPUFreeBuffer();
+        CHECK_CUDA(cudaMalloc(&prefix_sum_buffer, required));
+        prefix_sum_buffer_size = required;
+    }
+    CHECK_CUDA(cub::DeviceScan::InclusiveSum(prefix_sum_buffer, required, in, in, n));
 }
 
 void prefixSumGPU(int * in, int n) {

@@ -186,10 +186,23 @@ MatrixCSR * readMatrixCPUMemoryCSR(std::string filename) {
         exit(1);
     }
     int M, N, L;
-    // Ignore headers and comments:
+    // Only general matrices are supported. Reading a symmetric one would silently
+    // give just half of the matrix.
+    std::string header;
+    if (fin.peek() == '%') std::getline(fin, header);
+    for (const char * unsupported : {"symmetric", "skew", "hermitian", "pattern", "complex", "array"}) {
+        if (header.find(unsupported) != std::string::npos) {
+            fprintf(stderr, "Error: '%s' matrices are not supported, file %s\n", unsupported, filename.c_str());
+            exit(1);
+        }
+    }
+    // Ignore comments:
     while (fin.peek() == '%') fin.ignore(2048, '\n');
     // Read defining parameters:
-    fin >> M >> N >> L;
+    if (!(fin >> M >> N >> L) || M <= 0 || N <= 0 || L <= 0) {
+        fprintf(stderr, "Error: Invalid matrix size in file %s\n", filename.c_str());
+        exit(1);
+    }
     // Read the data
 
     MatrixCSR * matrix_csr;
@@ -212,60 +225,29 @@ MatrixCSR * readMatrixCPUMemoryCSR(std::string filename) {
 
     for (int l = 0; l < L; l++) {
         int m, n;
-        float data;
-        fin >> m >> n >> data;
-        if (m - 1 >= 0 && m - 1 < M) { // Bounds check
-            matrix_data_ptr[m - 1].push_back({n - 1, data});
-        } else {
-            // Handle error: row index out of bounds
-            fprintf(stderr, "Warning: Row index %d out of bounds for matrix of size %d in file %s\n", m, M, filename.c_str());
+        double data; // Values too small for a float would make reading a float fail.
+        if (!(fin >> m >> n >> data) || m < 1 || m > M || n < 1 || n > N) {
+            fprintf(stderr, "Error: Entry %d of %d is missing or invalid in file %s\n", l + 1, L, filename.c_str());
+            exit(1);
         }
+        matrix_data_ptr[m - 1].push_back({n - 1, (float) data});
     }
 
     for(int i = 0; i < M; i++) {
         std::sort(matrix_data_ptr[i].begin(), matrix_data_ptr[i].end());
         matrix_csr->i[i] = filled;
         for(auto tp : matrix_data_ptr[i]) {
-            if (filled < L) { // Bounds check
-                matrix_csr->j[filled] = tp.first;
-                matrix_csr->val[filled] = tp.second;
-                filled++;
-            } else {
-                 // Handle error: too many non-zero elements
-                fprintf(stderr, "Warning: More non-zero elements found than specified L=%d in file %s\n", L, filename.c_str());
-                break; 
-            }
-        }
-         if (filled >= L && i < M -1) { // If L is filled but not all rows processed
-            for (int k = i + 1; k < M; ++k) { // Ensure subsequent row_ptr are also filled
-                if (!matrix_data_ptr[k].empty()){
-                     fprintf(stderr, "Warning: Non-zero elements found after L limit in file %s\n", filename.c_str());
-                     break;
-                }
-            }
-            if (filled > L) { // Correct L if more elements were processed somehow (should ideally not happen with checks)
-                fprintf(stderr, "Warning: Actual nnz %d exceeded reported L %d in file %s. Updating nnz.\n", filled, L, filename.c_str());
-                matrix_csr->nnz = filled; // This line might be problematic if L was used for allocation sizes strictly
-            }
-            // break; // Exiting outer loop too
+            matrix_csr->j[filled] = tp.first;
+            matrix_csr->val[filled] = tp.second;
+            filled++;
         }
     }
-    
+
     delete[] matrix_data_ptr; // Free the dynamically allocated array of vectors
 
-
     matrix_csr->i[M] = filled;
+    assert(filled == L);
 
-    if (filled != L) {
-        // This can happen if L was too small or too large compared to actual data.
-        // Adjusting nnz if necessary, though allocations were based on original L.
-        // This situation might indicate an issue with the .mtx file or initial L value.
-        fprintf(stderr, "Warning: Final nnz count %d does not match L %d for file %s. Using actual count %d for matrix nnz.\n", filled, L, filename.c_str(), filled);
-        matrix_csr->nnz = filled;
-    }
-
-
-    assert(filled <= L || matrix_csr->nnz == filled); // Ensure filled is not more than L, or nnz has been updated
     fin.close();
     printInfo("Read matrix from file: " + filename, 4);
     printInfo("Matrix size : " + itoa(M) + " x " + itoa(N) + ".", 4);
@@ -604,11 +586,15 @@ void writeMatrixCSRCPU(std::string filename, MatrixCSR * matrix) {
     int nnz = matrix->nnz;
     std::ofstream fout;
     fout.open(filename);
-    fout << "%%MatrixMarket matrix coordinate real general " << std::endl;
-    fout << rows << " " << cols << " " << nnz << std::endl;
+    if (!fout.is_open()) {
+        fprintf(stderr, "Error: Could not write to file %s\n", filename.c_str());
+        exit(1);
+    }
+    fout << "%%MatrixMarket matrix coordinate real general " << '\n';
+    fout << rows << " " << cols << " " << nnz << '\n';
     for(int i = 0; i < rows; i++) {
         for(int j = matrix->i[i]; j < matrix->i[i + 1]; j++) {
-            fout << i + 1 << " " << matrix->j[j] + 1 << " " <<             matrix->val[j] << std::endl;
+            fout << i + 1 << " " << matrix->j[j] + 1 << " " << matrix->val[j] << '\n';
             // Adding 1 for exporting to .mtx format.
         }
     }
@@ -627,18 +613,6 @@ void printConfig() {
         printInfo("Prallel prefix sum using CUB : YES", 8);
     #else
         printInfo("Prallel prefix sum using CUB : NO", 8);
-    #endif
-
-    #ifdef BFS_WORK_EFFICIENT
-        printInfo("Work efficient Merill's BFS  : YES", 8);
-    #else
-        printInfo("Work efficient Merill's BFS  : NO", 8);
-    #endif
-
-    #ifdef AGGREGATION_WORK_EFFICIENT
-        printInfo("Aggregation work efficient   : YES", 8);
-    #else
-        printInfo("Aggregation work efficient   : NO", 8);
     #endif
 
     #ifdef DEBUG

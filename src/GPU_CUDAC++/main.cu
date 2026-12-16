@@ -1,7 +1,5 @@
 #define BLELLOCH
-#define BFS_WORK_EFFICIENT
 #define NUMBER_OF_THREADS 1024
-// #define THRUST_SORT
 #include "MatrixIO.cu"
 #include "MatrixAccess.cu"
 #include "MatrixOperations.cu"
@@ -38,8 +36,13 @@ int main(int argc, char * argv[]) {
     npass = std::stoi(argv[3]);
     tou = std::stod(argv[4]);
 
+    if(!(ktg > 2) || npass < 1 || !(tou > 0)) {
+        printf("ktg should be greater than 2, npass should be at least 1 and tou should be positive.\n");
+        exit(1);
+    }
+
     cusparseHandle_t  cudasparse_handle;
-    cusparseCreate(&cudasparse_handle);
+    CHECK_CUSPARSE(cusparseCreate(&cudasparse_handle));
 
     printLines();
     printConfig();
@@ -49,7 +52,8 @@ int main(int argc, char * argv[]) {
     TicToc readtime("Read time total", indent);
     readtime.tic();
 
-    MatrixCSR * P_cumm = NULL; // output will be in this.
+    // Transpose of the output. Row i contains the nodes of the initial matrix which are in aggregate i.
+    MatrixCSR * P_cumm_transpose = NULL;
     std::string filename = "../../matrices/" + matrixname + ".mtx";
 
     auto A_CSRCPU = readMatrixCPUMemoryCSR(filename); // CSR, CPU
@@ -57,34 +61,31 @@ int main(int argc, char * argv[]) {
 
     readtime.toc();
 
-    int nnz_initial = A_CSRCPU->nnz;
+    if(A_CSRCPU->rows != A_CSRCPU->cols) {
+        printf("The matrix should be square.\n");
+        exit(1);
+    }
+
+    const int n_initial = A_CSRCPU->rows;
+    const int nnz_initial = A_CSRCPU->nnz;
+    freeMatrixCSRCPU(A_CSRCPU);
+
+    // The initial matrix is also needed in the further passes, to check the quality of the aggregates.
+    MatrixCSR * const A_initial = A_CSR;
 
     TicToc cudaalloctime("cudaalloctime", indent);
     cudaalloctime.tic();
 
-    float * Si;
-    assert(cudaMalloc(&Si, sizeof(float) * A_CSRCPU->rows) == cudaSuccess);
-
-    int * ising0;
-    assert(cudaMalloc(&ising0, sizeof(int) * A_CSRCPU->rows) == cudaSuccess);
-
-    int * allowed;
-    assert(cudaMalloc(&allowed, sizeof(int) * A_CSRCPU->nnz) == cudaSuccess);
-
-    int * paired_with;
-    assert(cudaMalloc(&paired_with, sizeof(int) * A_CSRCPU->rows) == cudaSuccess);
-
-    int * useful_pairs;
-    assert(cudaMalloc(&useful_pairs, sizeof(int) * A_CSRCPU->rows) == cudaSuccess);
-    
-    int * aggregations;
-    assert(cudaMalloc(&aggregations, sizeof(int) * A_CSRCPU->rows) == cudaSuccess);
-
-    int * aggregation_count;
-    assert(cudaMalloc(&aggregation_count, sizeof(int) * A_CSRCPU->rows) == cudaSuccess);
-
-    int * nodes;
-    assert(cudaMalloc(&nodes, sizeof(int) * A_CSRCPU->rows) == cudaSuccess);
+    // row_sum[i] is aii - si of the research paper.
+    float * row_sum, * row_sum_initial;
+    int * ising0, * paired_with, * useful_pairs, * aggregations, * aggregation_count;
+    CHECK_CUDA(cudaMalloc(&row_sum, sizeof(float) * n_initial));
+    CHECK_CUDA(cudaMalloc(&row_sum_initial, sizeof(float) * n_initial));
+    CHECK_CUDA(cudaMalloc(&ising0, sizeof(int) * n_initial));
+    CHECK_CUDA(cudaMalloc(&paired_with, sizeof(int) * n_initial));
+    CHECK_CUDA(cudaMalloc(&useful_pairs, sizeof(int) * n_initial));
+    CHECK_CUDA(cudaMalloc(&aggregations, sizeof(int) * n_initial));
+    CHECK_CUDA(cudaMalloc(&aggregation_count, sizeof(int) * n_initial));
 
     cudaalloctime.toc();
 
@@ -94,10 +95,11 @@ int main(int argc, char * argv[]) {
     indent += 4;
     for(int pass = 1; pass <= npass; pass++) {
 
-        A_CSRCPU = shallowCopyMatrixCSRGPUtoCPU(A_CSR);
-
-        int nnz_now = A_CSRCPU->nnz;
-        if(nnz_now <= nnz_initial / tou) break;
+        MatrixCSR * A_shallow_cpu = shallowCopyMatrixCSRGPUtoCPU(A_CSR);
+        const int n = A_shallow_cpu->rows;
+        const int nnz_now = A_shallow_cpu->nnz;
+        free(A_shallow_cpu);
+        if(pass > 1 && nnz_now <= nnz_initial / tou) break;
 
         printLines();
         printInfo(("PASS " + itoa(pass)).c_str(), indent - 4);
@@ -105,61 +107,53 @@ int main(int argc, char * argv[]) {
         auto neighbour_list = deepCopyMatrixCSRGPUtoGPU(A_CSR);
         auto A_CSC = convertCSRGPU_cudaSparse(A_CSR, cudasparse_handle);
         
+        const int number_of_blocks = NUMBER_OF_BLOCKS(n);
+        const int number_of_threads = NUMBER_OF_THREADS;
+
         TicToc rowcolsum("Row Col abs sum", indent);
         rowcolsum.tic();
-        int number_of_blocks = (A_CSRCPU->rows + NUMBER_OF_THREADS - 1) / NUMBER_OF_THREADS;
-        int number_of_threads = NUMBER_OF_THREADS;
         computeRowColAbsSum <<<number_of_blocks, number_of_threads>>>
         (A_CSR, A_CSC, ising0, ktg, pass);
-        cudaDeviceSynchronize();
-
+        syncGPU();
         rowcolsum.toc();
 
         TicToc sicomputation("Si computation", indent);
         sicomputation.tic();
-        comptueSi<<<number_of_blocks, number_of_threads>>> (A_CSR, A_CSC, Si);
-
-        cudaDeviceSynchronize();
-
+        if(pass == 1) {
+            computeRowSum<<<number_of_blocks, number_of_threads>>> (A_CSR, A_CSC, row_sum);
+            CHECK_CUDA(cudaMemcpy(row_sum_initial, row_sum, sizeof(float) * n, cudaMemcpyDeviceToDevice));
+        } else {
+            aggregateRowSum<<<number_of_blocks, number_of_threads>>> (P_cumm_transpose, row_sum_initial, row_sum);
+        }
+        syncGPU();
         sicomputation.toc();
 
         TicToc bfstime("BFS time...", indent);
         bfstime.tic();
-        int max_distance;
-
-        std::pair<int *, MatrixCSR * > bfs_result = bfs_work_efficient(A_CSRCPU->rows, A_CSR, &max_distance);;
-
-        int * bfs_distance = bfs_result.first;
-        MatrixCSR * distance_csr = bfs_result.second;
-
-        cudaDeviceSynchronize();
+        BFSLevels bfs = bfs_work_efficient(n, A_CSR);
         bfstime.toc();
 
         TicToc sortcomputation("Sort computation", indent);
         sortcomputation.tic();
         sortNeighbourList<<<number_of_blocks, number_of_threads>>>
-        (A_CSR, neighbour_list, Si, allowed, ktg, ising0);
-        cudaDeviceSynchronize();
-
+        (A_CSR, neighbour_list, row_sum, ktg, ising0, P_cumm_transpose, A_initial, row_sum_initial);
+        syncGPU();
         sortcomputation.toc();
 
         TicToc aggregationtime("Aggregation time", indent);
         aggregationtime.tic();
 
         // Initialize the paired_with array to -1.
-        initialize_array(A_CSRCPU->rows,  paired_with, -1);
+        initialize_array(n, paired_with, -1);
 
-        // Iterate over all the levels.
-        // We find aggreagtes level by level.
-        for(int i = 0; i <= max_distance; i++) {
-            aggregation<<<number_of_blocks, number_of_threads>>>
-            (A_CSRCPU->rows, neighbour_list, paired_with, allowed, A_CSR, Si, i,
-                ising0, bfs_distance);
-            cudaDeviceSynchronize();
+        // We find aggregates level by level, and every kernel runs only on the nodes of its level.
+        // Kernels of a stream run one after the other, so synchronization isn't needed in between.
+        for(int level = 0; level < bfs.levels(); level++) {
+            int level_size = bfs.offsets[level + 1] - bfs.offsets[level];
+            aggregation<<<NUMBER_OF_BLOCKS(level_size), number_of_threads>>>
+            (level_size, bfs.order + bfs.offsets[level], neighbour_list, paired_with, ising0, bfs.distance);
         }
-
-
-
+        syncGPU();
         aggregationtime.toc();
 
         TicToc get_usefule_pairs_time("Get useful_pairs time", indent);
@@ -168,8 +162,8 @@ int main(int argc, char * argv[]) {
         // useful_pairs[i] = 1 if i is the leader of an aggregate.
         // Leader is defined as the node which is smaller.
         get_useful_pairs<<<number_of_blocks, number_of_threads>>>
-        (A_CSRCPU->rows, paired_with, useful_pairs);
-        cudaDeviceSynchronize();
+        (n, paired_with, useful_pairs);
+        syncGPU();
 
         get_usefule_pairs_time.toc();
 
@@ -178,9 +172,9 @@ int main(int argc, char * argv[]) {
         // In the end on the prefix sum array, we can number the pair by looking at useful_pairs[i] - useful_pairs[i - 1].
         TicToc prefix_sum("Sum kernel", indent);
         prefix_sum.tic();
-        prefixSumGPU(useful_pairs, A_CSRCPU->rows);
+        prefixSumGPU(useful_pairs, n);
 
-        cudaDeviceSynchronize();
+        syncGPU();
         prefix_sum.toc();
 
         TicToc P_matrix_creation_time("Time to P matrix", indent);
@@ -189,19 +183,25 @@ int main(int argc, char * argv[]) {
         int nc;
         // nc is the total number of aggregates.
         // Last element of useful_pairs is the total number of aggregates.
-        assert(cudaMemcpy(&nc, useful_pairs + A_CSRCPU->rows - 1,
-            sizeof(int), cudaMemcpyDeviceToHost) == cudaSuccess);
+        CHECK_CUDA(cudaMemcpy(&nc, useful_pairs + n - 1,
+            sizeof(int), cudaMemcpyDeviceToHost));
+
+        if(nc == 0) {
+            printf("All the nodes are strongly diagonally dominant (in G0), so the coarse grid would be empty. "
+                "A smoother is enough for this matrix.\n");
+            exit(1);
+        }
 
         // Aggregations array would be of size nc, and it will contain the leader of every aggregate.
         mark_aggregations <<<number_of_blocks, number_of_threads>>>
-        (A_CSRCPU->rows, aggregations, useful_pairs);
+        (n, aggregations, useful_pairs);
 
-        cudaDeviceSynchronize();
+        syncGPU();
 
         // Calculates the size of every aggregate in aggregation_count array.
         get_aggregations_count <<< (nc + NUMBER_OF_THREADS - 1) / NUMBER_OF_THREADS, NUMBER_OF_THREADS >>>
         (nc, aggregations, paired_with, aggregation_count);
-        cudaDeviceSynchronize();
+        syncGPU();
 
         // Computes prefix sum of aggregation_count.
         // The last element should sum to be n.
@@ -210,66 +210,65 @@ int main(int argc, char * argv[]) {
         // nnz_in_p_matrix is the total number of non-zero elements in the P matrix.
         // Last element of aggregation_count is the total number of non-zero elements in the P matrix.
         int nnz_in_p_matrix;
-        assert(cudaMemcpy(&nnz_in_p_matrix, aggregation_count + nc - 1,
-            sizeof(int), cudaMemcpyDeviceToHost) == cudaSuccess);
+        CHECK_CUDA(cudaMemcpy(&nnz_in_p_matrix, aggregation_count + nc - 1,
+            sizeof(int), cudaMemcpyDeviceToHost));
         
 
         MatrixCSR * P_transpose_shallow_cpu = 
             (MatrixCSR *) malloc(sizeof(MatrixCSR));
 
         P_transpose_shallow_cpu->rows = nc;
-        P_transpose_shallow_cpu->cols = A_CSRCPU->rows;
+        P_transpose_shallow_cpu->cols = n;
         P_transpose_shallow_cpu->nnz = nnz_in_p_matrix;
 
-        assert(cudaMalloc(&P_transpose_shallow_cpu->i,
-            sizeof(int) * (P_transpose_shallow_cpu->rows + 1)) == cudaSuccess);
-        assert(cudaMalloc(&P_transpose_shallow_cpu->j,
-            sizeof(int) * (P_transpose_shallow_cpu->nnz)) == cudaSuccess);
-        assert(cudaMalloc(&P_transpose_shallow_cpu->val,
-            sizeof(float) * (P_transpose_shallow_cpu->nnz)) == cudaSuccess);
+        CHECK_CUDA(cudaMalloc(&P_transpose_shallow_cpu->i,
+            sizeof(int) * (P_transpose_shallow_cpu->rows + 1)));
+        CHECK_CUDA(cudaMalloc(&P_transpose_shallow_cpu->j,
+            sizeof(int) * (P_transpose_shallow_cpu->nnz)));
+        CHECK_CUDA(cudaMalloc(&P_transpose_shallow_cpu->val,
+            sizeof(float) * (P_transpose_shallow_cpu->nnz)));
 
         assign<<<1,1>>> (&P_transpose_shallow_cpu->i[0], 0);
         create_p_matrix_transpose <<< (nc + NUMBER_OF_THREADS - 1) / NUMBER_OF_THREADS, NUMBER_OF_THREADS>>>
         (nc, aggregations, paired_with, aggregation_count,
             P_transpose_shallow_cpu->i, P_transpose_shallow_cpu->j,
             P_transpose_shallow_cpu->val);
-        cudaDeviceSynchronize();
+        syncGPU();
 
         MatrixCSR * P_transpose_gpu;
-        assert(cudaMalloc(&P_transpose_gpu, sizeof(MatrixCSR)) == cudaSuccess);
-        assert(cudaMemcpy(P_transpose_gpu, P_transpose_shallow_cpu, sizeof(MatrixCSR),
-            cudaMemcpyHostToDevice) == cudaSuccess);
+        CHECK_CUDA(cudaMalloc(&P_transpose_gpu, sizeof(MatrixCSR)));
+        CHECK_CUDA(cudaMemcpy(P_transpose_gpu, P_transpose_shallow_cpu, sizeof(MatrixCSR),
+            cudaMemcpyHostToDevice));
 
-        cudaDeviceSynchronize();
+        syncGPU();
         P_matrix_creation_time.toc();
 
-        TicToc time_transpose("Time taken csr2csc", indent);
+        TicToc time_transpose("Time taken by matrix products", indent);
         time_transpose.tic();
 
         MatrixCSR * P_gpu = transposeCSRGPU_cudaSparse(P_transpose_gpu, cudasparse_handle);
         
-        MatrixCSR * newA_gpu = spmatrixmult_cudaSparse(P_transpose_gpu,
-            spmatrixmult_cudaSparse(A_CSR, P_gpu, cudasparse_handle),
-            cudasparse_handle);
-
-        if(P_cumm == NULL)
-            P_cumm = deepCopyMatrixCSRGPUtoGPU(P_gpu);
-        else {
-            MatrixCSR * new_P_cumm = spmatrixmult_cudaSparse(P_cumm, P_gpu, cudasparse_handle);
-            cudaFree(P_cumm);
-            P_cumm = new_P_cumm;
-        }
-
-        
-        cudaFree(bfs_distance);
-        if (distance_csr != NULL) {
-            freeMatrixCSRGPU(distance_csr);
-            distance_csr = NULL;
-        }
+        MatrixCSR * AP_gpu = spmatrixmult_cudaSparse(A_CSR, P_gpu, cudasparse_handle);
+        MatrixCSR * newA_gpu = spmatrixmult_cudaSparse(P_transpose_gpu, AP_gpu, cudasparse_handle);
+        freeMatrixCSRGPU(AP_gpu);
         freeMatrixCSRGPU(P_gpu);
-        freeMatrixCSRGPU(P_transpose_gpu);
-        freeMatrixCSRGPU(A_CSR);
+
+        if(P_cumm_transpose == NULL) {
+            P_cumm_transpose = P_transpose_gpu;
+        } else {
+            MatrixCSR * new_P_cumm_transpose = spmatrixmult_cudaSparse(P_transpose_gpu, P_cumm_transpose, cudasparse_handle);
+            freeMatrixCSRGPU(P_transpose_gpu);
+            freeMatrixCSRGPU(P_cumm_transpose);
+            P_cumm_transpose = new_P_cumm_transpose;
+        }
+        time_transpose.toc();
+
+        free(P_transpose_shallow_cpu);
+        CHECK_CUDA(cudaFree(bfs.distance));
+        CHECK_CUDA(cudaFree(bfs.order));
+        freeMatrixCSRGPU(neighbour_list);
         freeMatrixCSCGPU(A_CSC);
+        if(A_CSR != A_initial) freeMatrixCSRGPU(A_CSR);
 
         printInfo(("Matrix size reduced to : " + itoa(nc)).c_str(), indent);
 
@@ -277,21 +276,30 @@ int main(int argc, char * argv[]) {
     }
     printLines();
 
+    MatrixCSR * P_cumm = transposeCSRGPU_cudaSparse(P_cumm_transpose, cudasparse_handle);
+    syncGPU();
+
     main_timer.toc();
 
-    assert(cudaFree(Si) == cudaSuccess);
-    assert(cudaFree(ising0) == cudaSuccess);
-    assert(cudaFree(allowed) == cudaSuccess);
-    assert(cudaFree(paired_with) == cudaSuccess);
-    assert(cudaFree(useful_pairs) == cudaSuccess);
-    assert(cudaFree(aggregations) == cudaSuccess);
-    assert(cudaFree(aggregation_count) == cudaSuccess);
-
-
+    MatrixCSR * P_cumm_cpu = deepCopyMatrixCSRGPUtoCPU(P_cumm);
     writeMatrixCSRCPU(std::string("../../matrices/") + matrixname + \
-        std::string("promatrix_gpu.mtx"), deepCopyMatrixCSRGPUtoCPU(P_cumm));
- 
-    freeMatrixCSRGPU(A_CSR);
+        std::string("promatrix_gpu.mtx"), P_cumm_cpu);
+    freeMatrixCSRCPU(P_cumm_cpu);
+
+    prefixSumGPUFreeBuffer();
+    CHECK_CUDA(cudaFree(row_sum));
+    CHECK_CUDA(cudaFree(row_sum_initial));
+    CHECK_CUDA(cudaFree(ising0));
+    CHECK_CUDA(cudaFree(paired_with));
+    CHECK_CUDA(cudaFree(useful_pairs));
+    CHECK_CUDA(cudaFree(aggregations));
+    CHECK_CUDA(cudaFree(aggregation_count));
+
+    freeMatrixCSRGPU(P_cumm);
+    freeMatrixCSRGPU(P_cumm_transpose);
+    if(A_CSR != A_initial) freeMatrixCSRGPU(A_CSR);
+    freeMatrixCSRGPU(A_initial);
+    CHECK_CUSPARSE(cusparseDestroy(cudasparse_handle));
 
     return 0;
 }

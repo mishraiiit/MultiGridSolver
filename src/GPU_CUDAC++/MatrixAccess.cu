@@ -46,4 +46,28 @@ __host__ __device__ float getElementMatrixCSR(MatrixCSR * matrix, int i, int j) 
         return 0.0;
 }
 
+/*
+    Description : Same as getElementMatrixCSR, for a CSC matrix.
+*/
+
+__host__ __device__ float getElementMatrixCSC(MatrixCSC * matrix, int i, int j) {
+    int l = matrix->j[j];
+    int r = matrix->j[j + 1];
+
+    int boundary = r;
+    while(l != r) {
+        int mid = l + (r - l) / 2;
+        if(matrix->i[mid] < i) {
+            l = mid + 1;
+        } else {
+            r = mid;
+        }
+    }
+
+    if(l < boundary && matrix->i[l] == i)
+        return matrix->val[l];
+    else
+        return 0.0;
+}
+
 #endif

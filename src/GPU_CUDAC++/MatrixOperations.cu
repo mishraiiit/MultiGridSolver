@@ -12,24 +12,6 @@
 #include <cstdio>
 #include <cstdlib>
 
-// Error checking macros
-#define CHECK_CUDA(call) do { \
-    cudaError_t cuda_check_error = call; \
-    if (cuda_check_error != cudaSuccess) { \
-        fprintf(stderr, "CUDA error at %s:%d - %s\n", __FILE__, __LINE__, \
-                cudaGetErrorString(cuda_check_error)); \
-        exit(1); \
-    } \
-} while(0)
-
-#define CHECK_CUSPARSE(call) do { \
-    cusparseStatus_t cusparse_check_status = call; \
-    if (cusparse_check_status != CUSPARSE_STATUS_SUCCESS) { \
-        fprintf(stderr, "cuSPARSE error at %s:%d\n", __FILE__, __LINE__); \
-        exit(1); \
-    } \
-} while(0)
-
 /*
     Description : It takes a matrix in CSR format and returns it's transpose.
 
@@ -120,23 +102,23 @@ void printCSRCPU(const MatrixCSR * const matrix) {
 
 MatrixCSR * deepCopyMatrixCSRGPUtoCPU(const MatrixCSR * const gpu_matrix) {
     MatrixCSR * cpu_matrix = (MatrixCSR *) malloc(sizeof(MatrixCSR));
-    assert(cudaMemcpy(cpu_matrix, gpu_matrix,
-        sizeof(MatrixCSR), cudaMemcpyDeviceToHost) == cudaSuccess);
+    CHECK_CUDA(cudaMemcpy(cpu_matrix, gpu_matrix,
+        sizeof(MatrixCSR), cudaMemcpyDeviceToHost));
     int * cpu_i = (int *) malloc(sizeof(int) * (cpu_matrix->rows + 1));
     int * cpu_j = (int *) malloc(sizeof(int) * (cpu_matrix->nnz));
     float * cpu_val = (float *) malloc(sizeof(float) * (cpu_matrix->nnz));
 
-    assert(cudaMemcpy(cpu_i, cpu_matrix->i,
+    CHECK_CUDA(cudaMemcpy(cpu_i, cpu_matrix->i,
         sizeof(int) * (cpu_matrix->rows + 1),
-        cudaMemcpyDeviceToHost) == cudaSuccess);
+        cudaMemcpyDeviceToHost));
 
-    assert(cudaMemcpy(cpu_j, cpu_matrix->j,
+    CHECK_CUDA(cudaMemcpy(cpu_j, cpu_matrix->j,
         sizeof(int) * (cpu_matrix->nnz),
-        cudaMemcpyDeviceToHost) == cudaSuccess);
+        cudaMemcpyDeviceToHost));
 
-    assert(cudaMemcpy(cpu_val, cpu_matrix->val,
+    CHECK_CUDA(cudaMemcpy(cpu_val, cpu_matrix->val,
         sizeof(float) * (cpu_matrix->nnz),
-        cudaMemcpyDeviceToHost) == cudaSuccess);
+        cudaMemcpyDeviceToHost));
 
     cpu_matrix->i = cpu_i;
     cpu_matrix->j = cpu_j;
@@ -163,9 +145,9 @@ MatrixCSR * shallowCopyMatrixCSRCPUtoGPU(const MatrixCSR * const my_cpu) {
     MatrixCSR * cpu_matrix = (MatrixCSR *) malloc(sizeof(MatrixCSR));
     memcpy(cpu_matrix, my_cpu, sizeof(MatrixCSR));
     MatrixCSR * gpu_matrix;
-    assert(cudaMalloc(&gpu_matrix, sizeof(MatrixCSR)) == cudaSuccess);
-    assert(cudaMemcpy(gpu_matrix, cpu_matrix,
-        sizeof(MatrixCSR), cudaMemcpyHostToDevice) == cudaSuccess);
+    CHECK_CUDA(cudaMalloc(&gpu_matrix, sizeof(MatrixCSR)));
+    CHECK_CUDA(cudaMemcpy(gpu_matrix, cpu_matrix,
+        sizeof(MatrixCSR), cudaMemcpyHostToDevice));
     free(cpu_matrix);
     return gpu_matrix;
 }
@@ -185,29 +167,29 @@ MatrixCSR * shallowCopyMatrixCSRCPUtoGPU(const MatrixCSR * const my_cpu) {
 
 MatrixCSR * deepCopyMatrixCSRGPUtoGPU(const MatrixCSR * const gpu_matrix) {
     MatrixCSR * cpu_matrix = (MatrixCSR *) malloc(sizeof(MatrixCSR));
-    assert(cudaMemcpy(cpu_matrix, gpu_matrix,
-        sizeof(MatrixCSR), cudaMemcpyDeviceToHost) == cudaSuccess);
+    CHECK_CUDA(cudaMemcpy(cpu_matrix, gpu_matrix,
+        sizeof(MatrixCSR), cudaMemcpyDeviceToHost));
 
     int * gpu_i;
     int * gpu_j;
     float * gpu_val;
 
-    assert(cudaMalloc(&gpu_i,
-        sizeof(int) * (cpu_matrix->rows + 1)) == cudaSuccess);
-    assert(cudaMalloc(&gpu_j,
-        sizeof(int) * (cpu_matrix->nnz)) == cudaSuccess);
-    assert(cudaMalloc(&gpu_val,
-        sizeof(float) * (cpu_matrix->nnz)) == cudaSuccess);
+    CHECK_CUDA(cudaMalloc(&gpu_i,
+        sizeof(int) * (cpu_matrix->rows + 1)));
+    CHECK_CUDA(cudaMalloc(&gpu_j,
+        sizeof(int) * (cpu_matrix->nnz)));
+    CHECK_CUDA(cudaMalloc(&gpu_val,
+        sizeof(float) * (cpu_matrix->nnz)));
 
-    assert(cudaMemcpy(gpu_i, cpu_matrix->i, 
+    CHECK_CUDA(cudaMemcpy(gpu_i, cpu_matrix->i, 
         sizeof(int) * (cpu_matrix->rows + 1),
-        cudaMemcpyDeviceToDevice) == cudaSuccess);
-    assert(cudaMemcpy(gpu_j, cpu_matrix->j,
+        cudaMemcpyDeviceToDevice));
+    CHECK_CUDA(cudaMemcpy(gpu_j, cpu_matrix->j,
         sizeof(int) * (cpu_matrix->nnz),
-        cudaMemcpyDeviceToDevice) == cudaSuccess);
-    assert(cudaMemcpy(gpu_val, cpu_matrix->val,
+        cudaMemcpyDeviceToDevice));
+    CHECK_CUDA(cudaMemcpy(gpu_val, cpu_matrix->val,
         sizeof(float) * (cpu_matrix->nnz),
-        cudaMemcpyDeviceToDevice) == cudaSuccess);
+        cudaMemcpyDeviceToDevice));
 
     cpu_matrix->i = gpu_i;
     cpu_matrix->j = gpu_j;
@@ -234,21 +216,21 @@ MatrixCSR * deepCopyMatrixCSRGPUtoGPU(const MatrixCSR * const gpu_matrix) {
 
 MatrixCSC * deepCopyMatrixCSCGPUtoCPU(const MatrixCSC * const gpu_matrix) {
     MatrixCSC * cpu_matrix = (MatrixCSC *) malloc(sizeof(MatrixCSC));
-    assert(cudaMemcpy(cpu_matrix, gpu_matrix,
-        sizeof(MatrixCSC), cudaMemcpyDeviceToHost) == cudaSuccess);
+    CHECK_CUDA(cudaMemcpy(cpu_matrix, gpu_matrix,
+        sizeof(MatrixCSC), cudaMemcpyDeviceToHost));
     int * cpu_i = (int *) malloc(sizeof(int) * (cpu_matrix->nnz));
     int * cpu_j = (int *) malloc(sizeof(int) * (cpu_matrix->cols + 1));
     float * cpu_val = (float *) malloc(sizeof(float) * (cpu_matrix->nnz));
 
-    assert(cudaMemcpy(cpu_i, cpu_matrix->i,
+    CHECK_CUDA(cudaMemcpy(cpu_i, cpu_matrix->i,
         sizeof(int) * (cpu_matrix->nnz),
-        cudaMemcpyDeviceToHost) == cudaSuccess);
-    assert(cudaMemcpy(cpu_j, cpu_matrix->j,
+        cudaMemcpyDeviceToHost));
+    CHECK_CUDA(cudaMemcpy(cpu_j, cpu_matrix->j,
         sizeof(int) * (cpu_matrix->cols + 1),
-        cudaMemcpyDeviceToHost) == cudaSuccess);
-    assert(cudaMemcpy(cpu_val, cpu_matrix->val,
+        cudaMemcpyDeviceToHost));
+    CHECK_CUDA(cudaMemcpy(cpu_val, cpu_matrix->val,
         sizeof(float) * (cpu_matrix->nnz),
-        cudaMemcpyDeviceToHost) == cudaSuccess);
+        cudaMemcpyDeviceToHost));
 
     cpu_matrix->i = cpu_i;
     cpu_matrix->j = cpu_j;
@@ -273,8 +255,8 @@ MatrixCSC * deepCopyMatrixCSCGPUtoCPU(const MatrixCSC * const gpu_matrix) {
 
 MatrixCSR * shallowCopyMatrixCSRGPUtoCPU(const MatrixCSR * const gpu_matrix) {
     MatrixCSR * cpu_matrix = (MatrixCSR *) malloc(sizeof(MatrixCSR));
-    assert(cudaMemcpy(cpu_matrix, gpu_matrix,
-        sizeof(MatrixCSR), cudaMemcpyDeviceToHost) == cudaSuccess);
+    CHECK_CUDA(cudaMemcpy(cpu_matrix, gpu_matrix,
+        sizeof(MatrixCSR), cudaMemcpyDeviceToHost));
     return cpu_matrix;
 }
 
@@ -294,8 +276,8 @@ MatrixCSR * shallowCopyMatrixCSRGPUtoCPU(const MatrixCSR * const gpu_matrix) {
 
 MatrixCSC * shallowCopyMatrixCSCGPUtoCPU(const MatrixCSC * const gpu_matrix) {
     MatrixCSC * cpu_matrix = (MatrixCSC *) malloc(sizeof(MatrixCSC));
-    assert(cudaMemcpy(cpu_matrix, gpu_matrix,
-        sizeof(MatrixCSC), cudaMemcpyDeviceToHost) == cudaSuccess);
+    CHECK_CUDA(cudaMemcpy(cpu_matrix, gpu_matrix,
+        sizeof(MatrixCSC), cudaMemcpyDeviceToHost));
     return cpu_matrix;
 }
 
@@ -315,35 +297,35 @@ MatrixCSR * deepCopyMatrixCSRCPUtoGPU(const MatrixCSR * const my_cpu) {
     MatrixCSR * cpu_matrix = (MatrixCSR *) malloc(sizeof(MatrixCSR));
     memcpy(cpu_matrix, my_cpu, sizeof(MatrixCSR));
     MatrixCSR * gpu_matrix;
-    assert(cudaMalloc(&gpu_matrix, sizeof(MatrixCSR)) == cudaSuccess);
+    CHECK_CUDA(cudaMalloc(&gpu_matrix, sizeof(MatrixCSR)));
 
     int * gpu_i;
     int * gpu_j;
     float * gpu_val;
 
-    assert(cudaMalloc(&gpu_i,
-        sizeof(int) * (cpu_matrix->rows + 1)) == cudaSuccess);
-    assert(cudaMalloc(&gpu_j,
-        sizeof(int) * (cpu_matrix->nnz)) == cudaSuccess);
-    assert(cudaMalloc(&gpu_val,
-        sizeof(float) * (cpu_matrix->nnz)) == cudaSuccess);
+    CHECK_CUDA(cudaMalloc(&gpu_i,
+        sizeof(int) * (cpu_matrix->rows + 1)));
+    CHECK_CUDA(cudaMalloc(&gpu_j,
+        sizeof(int) * (cpu_matrix->nnz)));
+    CHECK_CUDA(cudaMalloc(&gpu_val,
+        sizeof(float) * (cpu_matrix->nnz)));
 
-    assert(cudaMemcpy(gpu_i, cpu_matrix->i,
+    CHECK_CUDA(cudaMemcpy(gpu_i, cpu_matrix->i,
     	sizeof(int) * (cpu_matrix->rows + 1),
-        cudaMemcpyHostToDevice) == cudaSuccess);
-    assert(cudaMemcpy(gpu_j, cpu_matrix->j,
+        cudaMemcpyHostToDevice));
+    CHECK_CUDA(cudaMemcpy(gpu_j, cpu_matrix->j,
     	sizeof(int) * (cpu_matrix->nnz),
-        cudaMemcpyHostToDevice) == cudaSuccess);
-    assert(cudaMemcpy(gpu_val, cpu_matrix->val,
+        cudaMemcpyHostToDevice));
+    CHECK_CUDA(cudaMemcpy(gpu_val, cpu_matrix->val,
     	sizeof(float) * (cpu_matrix->nnz),
-         cudaMemcpyHostToDevice) == cudaSuccess);
+         cudaMemcpyHostToDevice));
 
     cpu_matrix->i = gpu_i;
     cpu_matrix->j = gpu_j;
     cpu_matrix->val = gpu_val;
 
-    assert(cudaMemcpy(gpu_matrix, cpu_matrix,
-        sizeof(MatrixCSR), cudaMemcpyHostToDevice) == cudaSuccess);
+    CHECK_CUDA(cudaMemcpy(gpu_matrix, cpu_matrix,
+        sizeof(MatrixCSR), cudaMemcpyHostToDevice));
     free(cpu_matrix);
     return gpu_matrix;
 }
@@ -366,9 +348,9 @@ MatrixCSC * shallowCopyMatrixCSCCPUtoGPU(const MatrixCSC * const my_cpu) {
     MatrixCSC * cpu_matrix = (MatrixCSC *) malloc(sizeof(MatrixCSC));
     memcpy(cpu_matrix, my_cpu, sizeof(MatrixCSC));
     MatrixCSC * gpu_matrix;
-    assert(cudaMalloc(&gpu_matrix, sizeof(MatrixCSC)) == cudaSuccess);
-    assert(cudaMemcpy(gpu_matrix, cpu_matrix,
-        sizeof(MatrixCSC), cudaMemcpyHostToDevice) == cudaSuccess);
+    CHECK_CUDA(cudaMalloc(&gpu_matrix, sizeof(MatrixCSC)));
+    CHECK_CUDA(cudaMemcpy(gpu_matrix, cpu_matrix,
+        sizeof(MatrixCSC), cudaMemcpyHostToDevice));
     free(cpu_matrix);
     return gpu_matrix;
 }
@@ -393,12 +375,12 @@ MatrixCSR * transposeCSRGPU_cudaSparse(MatrixCSR * matrix_gpu, cusparseHandle_t 
     int * new_j;
     float * new_val;
 
-    assert(cudaMalloc(&new_i,
-        sizeof(int) * (shallow_cpu->cols + 1)) == cudaSuccess);
-    assert(cudaMalloc(&new_j,
-        sizeof(int) * (shallow_cpu->nnz)) == cudaSuccess);
-    assert(cudaMalloc(&new_val,
-        sizeof(float) * (shallow_cpu->nnz)) == cudaSuccess);
+    CHECK_CUDA(cudaMalloc(&new_i,
+        sizeof(int) * (shallow_cpu->cols + 1)));
+    CHECK_CUDA(cudaMalloc(&new_j,
+        sizeof(int) * (shallow_cpu->nnz)));
+    CHECK_CUDA(cudaMalloc(&new_val,
+        sizeof(float) * (shallow_cpu->nnz)));
 
 
     void* d_buffer = nullptr;
@@ -420,10 +402,10 @@ MatrixCSR * transposeCSRGPU_cudaSparse(MatrixCSR * matrix_gpu, cusparseHandle_t 
         CUSPARSE_INDEX_BASE_ZERO,
         CUSPARSE_CSR2CSC_ALG1,
         &bufferSize);
-    assert(status == CUSPARSE_STATUS_SUCCESS);
+    CHECK_CUSPARSE(status);
 
 
-    assert(cudaMalloc(&d_buffer, bufferSize) == cudaSuccess);
+    CHECK_CUDA(cudaMalloc(&d_buffer, bufferSize));
 
     status = cusparseCsr2cscEx2(
         handle,
@@ -441,7 +423,9 @@ MatrixCSR * transposeCSRGPU_cudaSparse(MatrixCSR * matrix_gpu, cusparseHandle_t 
         CUSPARSE_INDEX_BASE_ZERO,
         CUSPARSE_CSR2CSC_ALG1,
         d_buffer);
-    assert(status == CUSPARSE_STATUS_SUCCESS);
+    CHECK_CUSPARSE(status);
+
+    CHECK_CUDA(cudaFree(d_buffer));
 
     swap_variables(shallow_cpu->rows, shallow_cpu->cols);
 
@@ -479,12 +463,12 @@ MatrixCSC * convertCSRGPU_cudaSparse(MatrixCSR * matrix_gpu, cusparseHandle_t & 
     int * new_j;
     float * new_val;
 
-    assert(cudaMalloc(&new_i,
-        sizeof(int) * (shallow_cpu->nnz)) == cudaSuccess);
-    assert(cudaMalloc(&new_j,
-        sizeof(int) * (shallow_cpu->cols + 1)) == cudaSuccess);
-    assert(cudaMalloc(&new_val,
-        sizeof(float) * (shallow_cpu->nnz)) == cudaSuccess);
+    CHECK_CUDA(cudaMalloc(&new_i,
+        sizeof(int) * (shallow_cpu->nnz)));
+    CHECK_CUDA(cudaMalloc(&new_j,
+        sizeof(int) * (shallow_cpu->cols + 1)));
+    CHECK_CUDA(cudaMalloc(&new_val,
+        sizeof(float) * (shallow_cpu->nnz)));
 
     
     void* d_buffer = nullptr;
@@ -506,10 +490,10 @@ MatrixCSC * convertCSRGPU_cudaSparse(MatrixCSR * matrix_gpu, cusparseHandle_t & 
         CUSPARSE_INDEX_BASE_ZERO,
         CUSPARSE_CSR2CSC_ALG1,
         &bufferSize);
-    assert(status == CUSPARSE_STATUS_SUCCESS);
+    CHECK_CUSPARSE(status);
 
 
-    assert(cudaMalloc(&d_buffer, bufferSize) == cudaSuccess);
+    CHECK_CUDA(cudaMalloc(&d_buffer, bufferSize));
 
     status = cusparseCsr2cscEx2(
         handle,
@@ -527,7 +511,7 @@ MatrixCSC * convertCSRGPU_cudaSparse(MatrixCSR * matrix_gpu, cusparseHandle_t & 
         CUSPARSE_INDEX_BASE_ZERO,
         CUSPARSE_CSR2CSC_ALG1,
         d_buffer);
-    assert(status == CUSPARSE_STATUS_SUCCESS);
+    CHECK_CUSPARSE(status);
 
     cudaFree(d_buffer);
 
@@ -540,6 +524,7 @@ MatrixCSC * convertCSRGPU_cudaSparse(MatrixCSR * matrix_gpu, cusparseHandle_t & 
 
     MatrixCSC * to_return = shallowCopyMatrixCSCCPUtoGPU(shallow_cpu_csc);
     free(shallow_cpu_csc);
+    free(shallow_cpu);
     return to_return;
 }
 
@@ -566,20 +551,20 @@ MatrixCSR * convertCSCGPU_cudaSparse(MatrixCSC * matrix_gpu, cusparseHandle_t & 
     int * new_j;
     float * new_val;
 
-    assert(cudaMalloc(&new_i,
-        sizeof(int) * (shallow_cpu->rows + 1)) == cudaSuccess);
-    assert(cudaMalloc(&new_j,
-        sizeof(int) * (shallow_cpu->nnz)) == cudaSuccess);
-    assert(cudaMalloc(&new_val,
-        sizeof(float) * (shallow_cpu->nnz)) == cudaSuccess);
+    CHECK_CUDA(cudaMalloc(&new_i,
+        sizeof(int) * (shallow_cpu->rows + 1)));
+    CHECK_CUDA(cudaMalloc(&new_j,
+        sizeof(int) * (shallow_cpu->nnz)));
+    CHECK_CUDA(cudaMalloc(&new_val,
+        sizeof(float) * (shallow_cpu->nnz)));
 
     size_t bufferSize = 0;
     void* d_buffer = nullptr;
 
     cusparseStatus_t status = cusparseCsr2cscEx2_bufferSize(
         handle,
-        shallow_cpu->rows, // rows
-        shallow_cpu->cols, // cols
+        shallow_cpu->cols, // rows of the transpose
+        shallow_cpu->rows, // cols of the transpose
         shallow_cpu->nnz,  // nnz
         shallow_cpu->val,  // nnz
         shallow_cpu->j,    // cols+1
@@ -592,14 +577,14 @@ MatrixCSR * convertCSCGPU_cudaSparse(MatrixCSC * matrix_gpu, cusparseHandle_t & 
         CUSPARSE_INDEX_BASE_ZERO,
         CUSPARSE_CSR2CSC_ALG1,
         &bufferSize);
-    assert(status == CUSPARSE_STATUS_SUCCESS);
+    CHECK_CUSPARSE(status);
 
-    assert(cudaMalloc(&d_buffer, bufferSize) == cudaSuccess);
+    CHECK_CUDA(cudaMalloc(&d_buffer, bufferSize));
 
     status = cusparseCsr2cscEx2(
         handle,
-        shallow_cpu->rows, // rows
-        shallow_cpu->cols, // cols
+        shallow_cpu->cols, // rows of the transpose
+        shallow_cpu->rows, // cols of the transpose
         shallow_cpu->nnz,  // nnz
         shallow_cpu->val,  // nnz
         shallow_cpu->j,    // cols+1
@@ -612,7 +597,7 @@ MatrixCSR * convertCSCGPU_cudaSparse(MatrixCSC * matrix_gpu, cusparseHandle_t & 
         CUSPARSE_INDEX_BASE_ZERO,
         CUSPARSE_CSR2CSC_ALG1,
         d_buffer);
-    assert(status == CUSPARSE_STATUS_SUCCESS);
+    CHECK_CUSPARSE(status);
 
     cudaFree(d_buffer);
 
@@ -625,6 +610,7 @@ MatrixCSR * convertCSCGPU_cudaSparse(MatrixCSC * matrix_gpu, cusparseHandle_t & 
 
     MatrixCSR * to_return = shallowCopyMatrixCSRCPUtoGPU(shallow_cpu_csr);
     free(shallow_cpu_csr);
+    free(shallow_cpu);
     return to_return;
 }
 
@@ -756,11 +742,26 @@ MatrixCSR* spmatrixmult_cudaSparse(MatrixCSR* a, MatrixCSR* b, cusparseHandle_t&
 
 void freeMatrixCSRGPU(MatrixCSR * matrix) {
     MatrixCSR * shallow_cpu = shallowCopyMatrixCSRGPUtoCPU(matrix);
-    assert(cudaFree(shallow_cpu->i) == cudaSuccess);
-    assert(cudaFree(shallow_cpu->j) == cudaSuccess);
-    assert(cudaFree(shallow_cpu->val) == cudaSuccess);
-    assert(cudaFree(matrix) == cudaSuccess);
+    CHECK_CUDA(cudaFree(shallow_cpu->i));
+    CHECK_CUDA(cudaFree(shallow_cpu->j));
+    CHECK_CUDA(cudaFree(shallow_cpu->val));
+    CHECK_CUDA(cudaFree(matrix));
     free(shallow_cpu);
+}
+
+
+/*
+    Description : Frees a sparse CSR Matrix on CPU.
+
+    Parameters : 
+        MatrixCSR * matrix : Matrix in CSR format on CPU.
+*/
+
+void freeMatrixCSRCPU(MatrixCSR * matrix) {
+    free(matrix->i);
+    free(matrix->j);
+    free(matrix->val);
+    free(matrix);
 }
 
 
@@ -775,10 +776,10 @@ void freeMatrixCSRGPU(MatrixCSR * matrix) {
 
 void freeMatrixCSCGPU(MatrixCSC * matrix) {
     MatrixCSC * shallow_cpu = shallowCopyMatrixCSCGPUtoCPU(matrix);
-    assert(cudaFree(shallow_cpu->i) == cudaSuccess);
-    assert(cudaFree(shallow_cpu->j) == cudaSuccess);
-    assert(cudaFree(shallow_cpu->val) == cudaSuccess);
-    assert(cudaFree(matrix) == cudaSuccess);
+    CHECK_CUDA(cudaFree(shallow_cpu->i));
+    CHECK_CUDA(cudaFree(shallow_cpu->j));
+    CHECK_CUDA(cudaFree(shallow_cpu->val));
+    CHECK_CUDA(cudaFree(matrix));
     free(shallow_cpu);
 }
 

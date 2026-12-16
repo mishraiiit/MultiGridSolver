@@ -14,26 +14,26 @@
 
 class TicToc {
     public:
-        std::chrono::time_point<std::chrono::system_clock> start, end;
+        std::chrono::time_point<std::chrono::steady_clock> start, end;
         std::string s;
         int level;
         TicToc(std::string s, int level) : s(s), level(level) {
 
         }
         void tic() {
-            start = std::chrono::system_clock::now();            
+            start = std::chrono::steady_clock::now();            
         }
 
         void toc() {
-            end = std::chrono::system_clock::now();
+            end = std::chrono::steady_clock::now();
             std::chrono::duration<float> diff = end-start;
-            s = "\033[1;34m[time] \033[0m"+ s;
+            std::string label = "\033[1;34m[time] \033[0m" + s;
             for(int i = 0; i < level; i++) {
                 fprintf(stderr, " ");            
             }
-            while(s.size() != 60)
-                s = s + ' ';
-            fprintf(stderr, "%s : %lf\n", s.c_str(), diff.count());            
+            while(label.size() < 60)
+                label = label + ' ';
+            fprintf(stderr, "%s : %lf\n", label.c_str(), diff.count());            
         }
 };
 
